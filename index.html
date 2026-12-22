@@ -81,34 +81,42 @@ const back='<button data-back aria-label="رجوع"><svg viewBox="0 0 24 24"><pa
 let px='50%',py='40%',stack=[location.hash],shown=false;
 addEventListener('pointerdown',e=>{px=e.clientX+'px';py=e.clientY+'px'},{passive:true});
 const tile=(o,i)=>'<button class="tile '+(o.cls||'')+'" data-go="'+o.go+'" style="--h:'+o.h+';--i:'+i+'">'+o.in+'</button>';
-/* Edits live in edits.json on the repository's "data" branch. Everyone can read them; writing needs the key,
-   which is kept on the device only. Newest change of each message wins. */
-const REPO='https://api.github.com/repos/Mosabelsharksy/sharksy-wasl-plan-m4k9q/contents/edits.json',KK='wasl-plan-key';
+/* Edits live in one database document whose name is the link secret. The secret stays on the linked
+   devices only; without it the page shows the original text. Newest change of each message wins. */
+const REPO='https://firestore.googleapis.com/v1/projects/sharksy-receipt-demo/databases/(default)/documents/plan/',KK='wasl-plan-key';
 const getKey=()=>{try{return localStorage.getItem(KK)||''}catch(e){return ''}};
-const enc=o=>{let r='';new TextEncoder().encode(JSON.stringify(o,null,1)).forEach(c=>r+=String.fromCharCode(c));return btoa(r)};
-const dec=b=>JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b.replace(/\s/g,'')),c=>c.charCodeAt(0))));
 let busy=false,again=false,last=0,state='';
+/* reads the shared document; {far, at} or a failure word */
+async function pull(key){
+  const r=await fetch(REPO+key,{cache:'no-store'});
+  if(r.status===404)return{far:{},at:''};
+  if(!r.ok)return{fail:r.status===403?'bad':'off'};
+  const d=await r.json();return{far:JSON.parse(d.fields.j.stringValue),at:d.updateTime};
+}
+/* writes only if nobody changed the document since it was read */
+const push=(key,far,at)=>fetch(REPO+key+'?'+(at?'currentDocument.updateTime='+encodeURIComponent(at):'currentDocument.exists=false'),
+  {method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({fields:{j:{stringValue:JSON.stringify(far)}}})});
 async function sync(force){
   if(busy){again=again||!!force;return}
   const key=getKey();
-  if(!force&&Date.now()-last<(key?12000:75000))return;
+  if(!key||(!force&&Date.now()-last<12000))return;
   busy=true;last=Date.now();
   try{
-    const H=key?{Authorization:'Bearer '+key}:{};state='retry';
-    for(let n=0;n<4;n++){
-      const r=await fetch(REPO+'?ref=data&n='+Date.now(),{cache:'no-store',headers:H});
-      if(!r.ok){state=r.status===401?'bad':'off';break}
-      const j=await r.json(),far=dec(j.content);let mine=false,theirs=false;
+    state='retry';
+    for(let n=0;n<5;n++){
+      const g=await pull(key);
+      if(g.fail){state=g.fail;break}
+      const far=g.far;let mine=false,theirs=false;
       for(const k of new Set([...Object.keys(far),...Object.keys(edits)])){
         const a=far[k],b=edits[k],ok=a&&typeof a.t==='number'&&(a.v===null||typeof a.v==='string');
         if(ok&&(!b||a.t>b.t)){edits[k]={v:a.v,t:a.t};mine=true}
         else if(b&&(!ok||b.t>a.t)){far[k]=b;theirs=true}
       }
       if(mine){save();refresh()}
-      if(!key||!theirs){state='ok';if(key)dirty=false;break}
-      const p=await fetch(REPO,{method:'PUT',headers:H,body:JSON.stringify({message:'edit',content:enc(far),sha:j.sha,branch:'data'})});
+      if(!theirs){state='ok';dirty=false;break}
+      const p=await push(key,far,g.at);
       if(p.ok){state='ok';dirty=false;break}
-      if(p.status!==409&&p.status!==422){state=p.status===401||p.status===403||p.status===404?'bad':'off';break}
+      if(p.status!==400&&p.status!==409){state=p.status===403?'bad':'off';break}
       await new Promise(r=>setTimeout(r,400*(n+1)));
     }
   }catch(e){state='off'}
@@ -118,30 +126,25 @@ async function sync(force){
 function status(){
   const e=document.getElementById('st');if(!e||!e.dataset.on)return;
   const key=getKey();e.className='st'+(key&&state!=='ok'&&!busy?' bad':'');
-  e.innerHTML=!key?'محفوظ عندك بس. <a href="#key">اربط الجهاز</a> عشان يظهر عند الكل':busy?'بيتحفظ…':state==='ok'?'اتحفظ عند الكل ✓':state==='bad'?'المفتاح مش شغال. <a href="#key">غيّره</a>':'مفيش نت. هيتحفظ عند الكل أول ما يرجع';
+  e.innerHTML=!key?'محفوظ عندك بس. <a href="#key">اربط الجهاز</a> عشان يظهر عند الكل':busy?'بيتحفظ…':state==='ok'?'اتحفظ عند الكل ✓':state==='bad'?'لينك الربط مش شغال. <a href="#key">غيّره</a>':'مفيش نت. هيتحفظ عند الكل أول ما يرجع';
 }
 const refresh=()=>{if(!document.querySelector('textarea,input'))render(true)};
 function keyPage(){
   const has=getKey();
-  app.innerHTML='<div class="view item" style="--h:48"><div class="top">'+back+'<h1>ربط الجهاز</h1></div><div class="paper">'+(has?'الجهاز ده مربوط. أي تعديل بيظهر عند الكل.':'حط المفتاح مرة واحدة، وبعدها أي تعديل تحفظه يظهر عند الكل.')+'<input type="password" autocomplete="off" aria-label="المفتاح" placeholder="المفتاح" dir="ltr"></div><div class="acts"><button class="go">ربط</button>'+(has?'<button class="alt">ابعت الربط لأختي</button>':'')+'</div><div class="st" id="kst"></div></div>';
+  app.innerHTML='<div class="view item" style="--h:48"><div class="top">'+back+'<h1>ربط الجهاز</h1></div><div class="paper">'+(has?'الجهاز ده مربوط. أي تعديل بيظهر عند الكل.':'افتح لينك الربط على الجهاز ده، أو الصقه هنا.')+'<input type="password" autocomplete="off" aria-label="لينك الربط" placeholder="لينك الربط" dir="ltr"></div><div class="acts"><button class="go">ربط</button>'+(has?'<button class="alt">ابعت الربط لأختي</button>':'')+'</div><div class="st" id="kst"></div></div>';
   const i=app.querySelector('input'),st=app.querySelector('#kst'),[g,sh]=app.querySelectorAll('.acts button');
-  g.onclick=async()=>{const v=i.value.trim();if(!/^\w{20,}$/.test(v)){st.textContent='المفتاح ناقص';return}st.textContent='ثواني…';st.textContent=await link(v)?'اتربط ✓':'المفتاح مش شغال أو مفيش نت'};
+  g.onclick=async()=>{const v=i.value.trim().replace(/^.*#k=/,'');if(!/^[0-9a-f]{48}$/.test(v)){st.textContent='اللينك ناقص';return}st.textContent='ثواني…';st.textContent=await link(v)?'اتربط ✓':'اللينك مش شغال أو مفيش نت'};
   if(sh)sh.onclick=()=>open('https://wa.me/?text='+encodeURIComponent(location.origin+location.pathname+'#k='+has));
 }
-/* a key is accepted only after it really managed to write */
+/* a secret is accepted only if the database lets it read its document */
 async function link(v){
-  const old=getKey(),H={Authorization:'Bearer '+v};
-  try{
-    const r=await fetch(REPO+'?ref=data&n='+Date.now(),{cache:'no-store',headers:H});if(!r.ok)return false;
-    const j=await r.json(),p=await fetch(REPO,{method:'PUT',headers:H,body:JSON.stringify({message:'link',content:j.content.replace(/\s/g,''),sha:j.sha,branch:'data'})});
-    if(!p.ok)return false;localStorage.setItem(KK,v);sync(true);return true;
-  }catch(e){return false}
+  try{const g=await pull(v);if(g.fail)return false;localStorage.setItem(KK,v);dirty=true;sync(true);return true}catch(e){return false}
 }
 function render(still){
   if(location.hash.startsWith('#k=')){
     const v=location.hash.slice(3);history.replaceState(null,'','#key');stack=['#key'];keyPage();
     const st=app.querySelector('#kst');st.textContent='ثواني…';
-    (/^\w{20,}$/.test(v)?link(v):Promise.resolve(false)).then(ok=>{if(ok)keyPage();const e=app.querySelector('#kst');if(e)e.textContent=ok?'اتربط ✓':'المفتاح مش شغال أو مفيش نت'});return;
+    (/^[0-9a-f]{48}$/.test(v)?link(v):Promise.resolve(false)).then(ok=>{if(ok)keyPage();const e=app.querySelector('#kst');if(e)e.textContent=ok?'اتربط ✓':'اللينك مش شغال أو مفيش نت'});return;
   }
   if(location.hash==='#key'){keyPage();return}
   const y=scrollY;
