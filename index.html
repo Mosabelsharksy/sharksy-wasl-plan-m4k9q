@@ -42,7 +42,10 @@ textarea{display:block;width:100%;resize:none;overflow:hidden;color:var(--ink);f
 .acts button{border-radius:16px;padding:11px 18px;font-weight:700;text-align:center;transition:transform .15s}
 .acts button:active{transform:scale(.96)}
 .go{flex:1;background:#3fd0b4;color:#061f24!important}.go.ok{background:#f2b02f}
-.acts{flex-wrap:wrap}.send{flex:1 0 100%;order:3;display:block;text-align:center;text-decoration:none;color:#061f24;background:#f2b02f;border-radius:16px;padding:11px 18px;font-weight:700}
+.st{color:var(--mut);font-size:14px;text-align:center}.st a{color:#ffd27a}.st.bad{color:#ff9c8f}
+.pair{display:block;margin:18px auto 0;color:var(--mut);font-size:14px;text-decoration:underline}
+.still,.still *{animation:none!important}
+input{display:block;width:100%;color:var(--ink);font:inherit;background:#0a2c33;border:2px solid #2b626d;border-radius:16px;padding:10px 14px;margin:12px 0}
 .alt{background:#0d343c;border:1px solid #2b626d!important}
 .reveal{animation:open .42s cubic-bezier(.3,.8,.3,1)}
 @keyframes open{from{clip-path:circle(30px at var(--x) var(--y));opacity:.4}to{clip-path:circle(150vmax at var(--x) var(--y));opacity:1}}
@@ -57,8 +60,12 @@ const T=[{"id":"offer","name":"رسالة العرض","hue":42,"icon":"send","no
 const app=document.getElementById('app'),KEY='wasl-plan-edits';
 let edits={};try{edits=JSON.parse(localStorage.getItem(KEY))||{}}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(edits))}catch(e){}};
+for(const k in edits)if(typeof edits[k]==='string')edits[k]={v:edits[k],t:1};
+const setEdit=(k,v)=>{edits[k]={v,t:Date.now()};dirty=true;save()};
+const edited=(t,i)=>edits[keyOf(t,i)]?.v!=null;
+let dirty=false;
 const keyOf=(t,i)=>t.id+'/'+i.t;
-const textOf=(t,i)=>edits[keyOf(t,i)]??i.x;
+const textOf=(t,i)=>edits[keyOf(t,i)]?.v??i.x;
 const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 /* "ملف 4" and friends in the text become a link to the matching square */
 const PART={'أولا':'call','ثانيا':'offer','ثالثا':'first','رابعا':'replies','خامسا':'trial','سادسا':'pay','سابعا':'follow'},FILE=['links','visit','','sister','maps','posts','codes'];
@@ -74,40 +81,79 @@ const back='<button data-back aria-label="رجوع"><svg viewBox="0 0 24 24"><pa
 let px='50%',py='40%',stack=[location.hash],shown=false;
 addEventListener('pointerdown',e=>{px=e.clientX+'px';py=e.clientY+'px'},{passive:true});
 const tile=(o,i)=>'<button class="tile '+(o.cls||'')+'" data-go="'+o.go+'" style="--h:'+o.h+';--i:'+i+'">'+o.in+'</button>';
-/* An edit travels inside the link itself (after #e=), so nothing is stored on any server. */
-const pipe=async(bytes,t)=>new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(t)).arrayBuffer());
-async function pack(o){
-  let b=new TextEncoder().encode(JSON.stringify(o)),k='p';
-  try{b=await pipe(b,new CompressionStream('deflate-raw'));k='d'}catch(e){}
-  let r='';b.forEach(c=>r+=String.fromCharCode(c));
-  return k+btoa(r).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+/* Edits live in edits.json on the repository's "data" branch. Everyone can read them; writing needs the key,
+   which is kept on the device only. Newest change of each message wins. */
+const REPO='https://api.github.com/repos/Mosabelsharksy/sharksy-wasl-plan-m4k9q/contents/edits.json',KK='wasl-plan-key';
+const getKey=()=>{try{return localStorage.getItem(KK)||''}catch(e){return ''}};
+const enc=o=>{let r='';new TextEncoder().encode(JSON.stringify(o,null,1)).forEach(c=>r+=String.fromCharCode(c));return btoa(r)};
+const dec=b=>JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b.replace(/\s/g,'')),c=>c.charCodeAt(0))));
+let busy=false,again=false,last=0,state='';
+async function sync(force){
+  if(busy){again=again||!!force;return}
+  const key=getKey();
+  if(!force&&Date.now()-last<(key?12000:75000))return;
+  busy=true;last=Date.now();
+  try{
+    const H=key?{Authorization:'Bearer '+key}:{};state='retry';
+    for(let n=0;n<4;n++){
+      const r=await fetch(REPO+'?ref=data',{cache:'no-store',headers:H});
+      if(!r.ok){state=r.status===401?'bad':'off';break}
+      const j=await r.json(),far=dec(j.content);let mine=false,theirs=false;
+      for(const k of new Set([...Object.keys(far),...Object.keys(edits)])){
+        const a=far[k],b=edits[k],ok=a&&typeof a.t==='number'&&(a.v===null||typeof a.v==='string');
+        if(ok&&(!b||a.t>b.t)){edits[k]={v:a.v,t:a.t};mine=true}
+        else if(b&&(!ok||b.t>a.t)){far[k]=b;theirs=true}
+      }
+      if(mine){save();refresh()}
+      if(!key||!theirs){state='ok';if(key)dirty=false;break}
+      const p=await fetch(REPO,{method:'PUT',headers:H,body:JSON.stringify({message:'edit',content:enc(far),sha:j.sha,branch:'data'})});
+      if(p.ok){state='ok';dirty=false;break}
+      if(p.status!==409&&p.status!==422){state=p.status===401||p.status===403||p.status===404?'bad':'off';break}
+      await new Promise(r=>setTimeout(r,400*(n+1)));
+    }
+  }catch(e){state='off'}
+  busy=false;status();
+  if(again){again=false;sync(true)}
 }
-async function unpack(p){
-  let b=Uint8Array.from(atob(p.slice(1).replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
-  if(p[0]==='d')b=await pipe(b,new DecompressionStream('deflate-raw'));
-  const o=JSON.parse(new TextDecoder().decode(b));
-  if(typeof o.v!=='string'||!o.v.trim()||o.v.length>6000)throw 0;
-  for(const t of T)for(let i=0;i<t.items.length;i++)if(t.items[i].m&&keyOf(t,t.items[i])===o.k)return{t,i,it:t.items[i],v:o.v};
-  throw 0;
+function status(){
+  const e=document.getElementById('st');if(!e||!e.dataset.on)return;
+  const key=getKey();e.className='st'+(key&&state!=='ok'&&!busy?' bad':'');
+  e.innerHTML=!key?'محفوظ عندك بس. <a href="#key">اربط الجهاز</a> عشان يظهر عند الكل':busy?'بيتحفظ…':state==='ok'?'اتحفظ عند الكل ✓':state==='bad'?'المفتاح مش شغال. <a href="#key">غيّره</a>':'مفيش نت. هيتحفظ عند الكل أول ما يرجع';
 }
-const phones=x=>[...new Set(x.match(/01\d{9}/g)||[])].sort().join();
-async function receive(p){
-  let r;try{r=await unpack(p)}catch(e){app.innerHTML='<div class="view item"><div class="note" style="--h:5">اللينك ناقص أو مش كامل. ابعته تاني.</div><div class="acts"><button class="go">الرئيسية</button></div></div>';app.querySelector('.go').onclick=()=>location.replace('#');return}
-  app.innerHTML='<div class="view item" style="--h:'+r.t.hue+'"><div class="top"><h1>تعديل جديد: '+esc(r.it.t)+'</h1></div>'+(phones(r.v)!==phones(r.it.x)?'<div class="note" style="--h:5;color:#ff9c8f">خد بالك: رقم التليفون اللي في الرسالة اتغير.</div>':'')+'<div class="paper">'+rich(r.v)+'</div><div class="acts"><button class="go">حفظ</button><button class="alt">لا</button></div></div>';
-  const [y,n]=app.querySelectorAll('.acts button');
-  y.onclick=()=>{const k=keyOf(r.t,r.it);if(r.v===r.it.x)delete edits[k];else edits[k]=r.v;save();stack=[];location.replace('#'+r.t.id+'/'+r.i)};
-  n.onclick=()=>{stack=[];location.replace('#')};
+const refresh=()=>{if(!document.querySelector('textarea,input'))render(true)};
+function keyPage(){
+  const has=getKey();
+  app.innerHTML='<div class="view item" style="--h:48"><div class="top">'+back+'<h1>ربط الجهاز</h1></div><div class="paper">'+(has?'الجهاز ده مربوط. أي تعديل بيظهر عند الكل.':'حط المفتاح مرة واحدة، وبعدها أي تعديل تحفظه يظهر عند الكل.')+'<input type="password" autocomplete="off" aria-label="المفتاح" placeholder="المفتاح" dir="ltr"></div><div class="acts"><button class="go">ربط</button>'+(has?'<button class="alt">ابعت الربط لأختي</button>':'')+'</div><div class="st" id="kst"></div></div>';
+  const i=app.querySelector('input'),st=app.querySelector('#kst'),[g,sh]=app.querySelectorAll('.acts button');
+  g.onclick=async()=>{const v=i.value.trim();if(!/^\w{20,}$/.test(v)){st.textContent='المفتاح ناقص';return}st.textContent='ثواني…';st.textContent=await link(v)?'اتربط ✓':'المفتاح مش شغال أو مفيش نت'};
+  if(sh)sh.onclick=()=>open('https://wa.me/?text='+encodeURIComponent(location.origin+location.pathname+'#k='+has));
 }
-function render(){
-  if(location.hash.startsWith('#e=')){receive(location.hash.slice(3));return}
+/* a key is accepted only after it really managed to write */
+async function link(v){
+  const old=getKey(),H={Authorization:'Bearer '+v};
+  try{
+    const r=await fetch(REPO+'?ref=data',{cache:'no-store',headers:H});if(!r.ok)return false;
+    const j=await r.json(),p=await fetch(REPO,{method:'PUT',headers:H,body:JSON.stringify({message:'link',content:j.content.replace(/\s/g,''),sha:j.sha,branch:'data'})});
+    if(!p.ok)return false;localStorage.setItem(KK,v);sync(true);return true;
+  }catch(e){return false}
+}
+function render(still){
+  if(location.hash.startsWith('#k=')){
+    const v=location.hash.slice(3);history.replaceState(null,'','#key');stack=['#key'];keyPage();
+    const st=app.querySelector('#kst');st.textContent='ثواني…';
+    (/^\w{20,}$/.test(v)?link(v):Promise.resolve(false)).then(ok=>{if(ok)keyPage();const e=app.querySelector('#kst');if(e)e.textContent=ok?'اتربط ✓':'المفتاح مش شغال أو مفيش نت'});return;
+  }
+  if(location.hash==='#key'){keyPage();return}
+  const y=scrollY;
   const [id,n]=location.hash.slice(1).split('/'),t=T.find(x=>x.id===id),it=t&&n!==undefined?t.items[+n]:t&&t.items.length===1?t.items[0]:null;
   let h;
-  if(!t)h='<div class="view"><div class="brand">وصل <i>الشركسي</i></div><div class="grid">'+T.map((x,i)=>tile({go:x.id,h:x.hue,cls:i?'':'big',in:'<svg viewBox="0 0 24 24">'+x.svg+'</svg><b>'+x.name+'</b>'},i)).join('')+'</div></div>';
-  else if(!it)h='<div class="view" style="--h:'+t.hue+'"><div class="top">'+back+'<h1>'+t.name+'</h1></div>'+(t.note?'<div class="note">'+rich(t.note)+'</div>':'')+'<div class="grid subs">'+t.items.map((x,i)=>tile({go:t.id+'/'+i,h:t.hue,cls:'sub'+(edits[keyOf(t,x)]!==undefined?' ed':''),in:'<b>'+esc(x.t)+'</b><span>'+esc(textOf(t,x).replace(/\s+/g,' ').slice(0,90))+'</span>'},i)).join('')+'</div></div>';
-  else h='<div class="view item" style="--h:'+t.hue+'"><div class="top">'+back+'<h1>'+esc(it.t)+'</h1></div>'+(it.n?'<div class="note">'+rich(it.n)+'</div>':'')+'<div id="body"></div>'+(it.m?'<div class="acts" id="acts"></div>':'')+'</div>';
+  if(!t)h='<div class="view"><div class="brand">وصل <i>الشركسي</i></div><div class="grid">'+T.map((x,i)=>tile({go:x.id,h:x.hue,cls:i?'':'big',in:'<svg viewBox="0 0 24 24">'+x.svg+'</svg><b>'+x.name+'</b>'},i)).join('')+'</div><button class="pair" data-go="key">'+(getKey()?'الجهاز مربوط ✓':'ربط الجهاز')+'</button></div>';
+  else if(!it)h='<div class="view" style="--h:'+t.hue+'"><div class="top">'+back+'<h1>'+t.name+'</h1></div>'+(t.note?'<div class="note">'+rich(t.note)+'</div>':'')+'<div class="grid subs">'+t.items.map((x,i)=>tile({go:t.id+'/'+i,h:t.hue,cls:'sub'+(edited(t,x)?' ed':''),in:'<b>'+esc(x.t)+'</b><span>'+esc(textOf(t,x).replace(/\s+/g,' ').slice(0,90))+'</span>'},i)).join('')+'</div></div>';
+  else h='<div class="view item" style="--h:'+t.hue+'"><div class="top">'+back+'<h1>'+esc(it.t)+'</h1></div>'+(it.n?'<div class="note">'+rich(it.n)+'</div>':'')+'<div id="body"></div>'+(it.m?'<div class="acts" id="acts"></div><div class="st" id="st"></div>':'')+'</div>';
   app.innerHTML=h;
   if(it)item(t,it,false);
   const v=app.firstChild;v.style.setProperty('--x',px);v.style.setProperty('--y',py);
+  if(still===true){v.classList.add('still');scrollTo(0,y);return}
   if(shown){v.classList.add('reveal');v.addEventListener('animationend',e=>{if(e.target===v)v.classList.remove('reveal')})}
   shown=true;scrollTo(0,0);
 }
@@ -118,20 +164,16 @@ function item(t,it,editing){
     acts.innerHTML='<button class="go">انسخ</button><button class="alt">التعديل</button>';
     acts.firstChild.onclick=e=>copy(textOf(t,it),e.currentTarget);
     acts.lastChild.onclick=()=>item(t,it,true);
-    if(edits[k]!==undefined)pack({k,v:edits[k]}).then(p=>{
-      if(!acts.isConnected||!acts.querySelector('.go')||body.querySelector('textarea')||acts.querySelector('.send'))return;
-      const a=document.createElement('a');a.className='send';a.target='_blank';a.rel='noopener';a.textContent='ابعت التعديل';
-      a.href='https://wa.me/?text='+encodeURIComponent('تعديل: '+it.t+'\n'+location.origin+location.pathname+'#e='+p);acts.append(a);
-    });
     return;
   }
   body.innerHTML='<textarea aria-label="التعديل"></textarea>';
   const a=body.firstChild,fit=()=>{const y=scrollY;a.style.height='auto';a.style.height=a.scrollHeight+4+'px';scrollTo(0,y)};
   a.value=textOf(t,it);fit();
-  a.oninput=()=>{fit();if(a.value===it.x)delete edits[k];else edits[k]=a.value;save()};
+  a.oninput=()=>{fit();setEdit(k,a.value===it.x?null:a.value)};
   acts.innerHTML='<button class="go">حفظ</button><button class="alt">رجّع الأصل</button>';
-  acts.firstChild.onclick=()=>item(t,it,false);
-  acts.lastChild.onclick=()=>{delete edits[k];save();item(t,it,false)};
+  const done=()=>{item(t,it,false);document.getElementById('st').dataset.on=1;if(dirty&&getKey())sync(true);status()};
+  acts.firstChild.onclick=done;
+  acts.lastChild.onclick=()=>{setEdit(k,null);done()};
 }
 async function copy(s,b){
   let ok=true;
@@ -142,8 +184,12 @@ app.onclick=e=>{
   const g=e.target.closest('[data-go]');if(g){location.hash=g.dataset.go;return}
   if(e.target.closest('[data-back]')){if(stack.length>1)history.back();else{stack=[];const p=location.hash.slice(1).split('/');location.replace('#'+(p.length>1&&T.find(t=>t.id===p[0])?.items.length>1?p[0]:''))}}
 };
-addEventListener('hashchange',()=>{if(stack.length>1&&stack[stack.length-2]===location.hash)stack.pop();else stack.push(location.hash);render()});
+addEventListener('hashchange',()=>{if(stack.length>1&&stack[stack.length-2]===location.hash)stack.pop();else stack.push(location.hash);render();if(dirty&&getKey())sync(true)});
+addEventListener('online',()=>sync(true));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
+setInterval(()=>{if(!document.hidden)sync()},15000);
 render();
+if(location.hash!=='#key'||getKey())sync(true);
 </script>
 </body>
 </html>
