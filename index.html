@@ -96,7 +96,7 @@ async function sync(force){
   try{
     const H=key?{Authorization:'Bearer '+key}:{};state='retry';
     for(let n=0;n<4;n++){
-      const r=await fetch(REPO+'?ref=data',{cache:'no-store',headers:H});
+      const r=await fetch(REPO+'?ref=data&n='+Date.now(),{cache:'no-store',headers:H});
       if(!r.ok){state=r.status===401?'bad':'off';break}
       const j=await r.json(),far=dec(j.content);let mine=false,theirs=false;
       for(const k of new Set([...Object.keys(far),...Object.keys(edits)])){
@@ -132,7 +132,7 @@ function keyPage(){
 async function link(v){
   const old=getKey(),H={Authorization:'Bearer '+v};
   try{
-    const r=await fetch(REPO+'?ref=data',{cache:'no-store',headers:H});if(!r.ok)return false;
+    const r=await fetch(REPO+'?ref=data&n='+Date.now(),{cache:'no-store',headers:H});if(!r.ok)return false;
     const j=await r.json(),p=await fetch(REPO,{method:'PUT',headers:H,body:JSON.stringify({message:'link',content:j.content.replace(/\s/g,''),sha:j.sha,branch:'data'})});
     if(!p.ok)return false;localStorage.setItem(KK,v);sync(true);return true;
   }catch(e){return false}
