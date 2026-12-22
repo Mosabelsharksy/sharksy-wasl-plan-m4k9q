@@ -42,6 +42,7 @@ textarea{display:block;width:100%;resize:none;overflow:hidden;color:var(--ink);f
 .acts button{border-radius:16px;padding:11px 18px;font-weight:700;text-align:center;transition:transform .15s}
 .acts button:active{transform:scale(.96)}
 .go{flex:1;background:#3fd0b4;color:#061f24!important}.go.ok{background:#f2b02f}
+.acts{flex-wrap:wrap}.send{flex:1 0 100%;order:3;display:block;text-align:center;text-decoration:none;color:#061f24;background:#f2b02f;border-radius:16px;padding:11px 18px;font-weight:700}
 .alt{background:#0d343c;border:1px solid #2b626d!important}
 .reveal{animation:open .42s cubic-bezier(.3,.8,.3,1)}
 @keyframes open{from{clip-path:circle(30px at var(--x) var(--y));opacity:.4}to{clip-path:circle(150vmax at var(--x) var(--y));opacity:1}}
@@ -73,7 +74,32 @@ const back='<button data-back aria-label="رجوع"><svg viewBox="0 0 24 24"><pa
 let px='50%',py='40%',stack=[location.hash],shown=false;
 addEventListener('pointerdown',e=>{px=e.clientX+'px';py=e.clientY+'px'},{passive:true});
 const tile=(o,i)=>'<button class="tile '+(o.cls||'')+'" data-go="'+o.go+'" style="--h:'+o.h+';--i:'+i+'">'+o.in+'</button>';
+/* An edit travels inside the link itself (after #e=), so nothing is stored on any server. */
+const pipe=async(bytes,t)=>new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(t)).arrayBuffer());
+async function pack(o){
+  let b=new TextEncoder().encode(JSON.stringify(o)),k='p';
+  try{b=await pipe(b,new CompressionStream('deflate-raw'));k='d'}catch(e){}
+  let r='';b.forEach(c=>r+=String.fromCharCode(c));
+  return k+btoa(r).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+async function unpack(p){
+  let b=Uint8Array.from(atob(p.slice(1).replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+  if(p[0]==='d')b=await pipe(b,new DecompressionStream('deflate-raw'));
+  const o=JSON.parse(new TextDecoder().decode(b));
+  if(typeof o.v!=='string'||!o.v.trim()||o.v.length>6000)throw 0;
+  for(const t of T)for(let i=0;i<t.items.length;i++)if(t.items[i].m&&keyOf(t,t.items[i])===o.k)return{t,i,it:t.items[i],v:o.v};
+  throw 0;
+}
+const phones=x=>[...new Set(x.match(/01\d{9}/g)||[])].sort().join();
+async function receive(p){
+  let r;try{r=await unpack(p)}catch(e){app.innerHTML='<div class="view item"><div class="note" style="--h:5">اللينك ناقص أو مش كامل. ابعته تاني.</div><div class="acts"><button class="go">الرئيسية</button></div></div>';app.querySelector('.go').onclick=()=>location.replace('#');return}
+  app.innerHTML='<div class="view item" style="--h:'+r.t.hue+'"><div class="top"><h1>تعديل جديد: '+esc(r.it.t)+'</h1></div>'+(phones(r.v)!==phones(r.it.x)?'<div class="note" style="--h:5;color:#ff9c8f">خد بالك: رقم التليفون اللي في الرسالة اتغير.</div>':'')+'<div class="paper">'+rich(r.v)+'</div><div class="acts"><button class="go">حفظ</button><button class="alt">لا</button></div></div>';
+  const [y,n]=app.querySelectorAll('.acts button');
+  y.onclick=()=>{const k=keyOf(r.t,r.it);if(r.v===r.it.x)delete edits[k];else edits[k]=r.v;save();stack=[];location.replace('#'+r.t.id+'/'+r.i)};
+  n.onclick=()=>{stack=[];location.replace('#')};
+}
 function render(){
+  if(location.hash.startsWith('#e=')){receive(location.hash.slice(3));return}
   const [id,n]=location.hash.slice(1).split('/'),t=T.find(x=>x.id===id),it=t&&n!==undefined?t.items[+n]:t&&t.items.length===1?t.items[0]:null;
   let h;
   if(!t)h='<div class="view"><div class="brand">وصل <i>الشركسي</i></div><div class="grid">'+T.map((x,i)=>tile({go:x.id,h:x.hue,cls:i?'':'big',in:'<svg viewBox="0 0 24 24">'+x.svg+'</svg><b>'+x.name+'</b>'},i)).join('')+'</div></div>';
@@ -92,6 +118,11 @@ function item(t,it,editing){
     acts.innerHTML='<button class="go">انسخ</button><button class="alt">التعديل</button>';
     acts.firstChild.onclick=e=>copy(textOf(t,it),e.currentTarget);
     acts.lastChild.onclick=()=>item(t,it,true);
+    if(edits[k]!==undefined)pack({k,v:edits[k]}).then(p=>{
+      if(!acts.isConnected||!acts.querySelector('.go')||body.querySelector('textarea')||acts.querySelector('.send'))return;
+      const a=document.createElement('a');a.className='send';a.target='_blank';a.rel='noopener';a.textContent='ابعت التعديل';
+      a.href='https://wa.me/?text='+encodeURIComponent('تعديل: '+it.t+'\n'+location.origin+location.pathname+'#e='+p);acts.append(a);
+    });
     return;
   }
   body.innerHTML='<textarea aria-label="التعديل"></textarea>';
